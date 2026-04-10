@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Snoopy Music Player - Fix</title>
+    <style>
+        :root { --green: #1db954; --dark: #121212; --light: #282828; }
+        body { background: var(--dark); color: white; font-family: sans-serif; display: flex; height: 100vh; margin: 0; }
+        
+        /* Barra Lateral */
+        #side { width: 300px; background: #000; padding: 20px; display: flex; flex-direction: column; border-right: 1px solid #333; }
+        .up-btn { background: var(--green); color: black; font-weight: bold; padding: 15px; border-radius: 30px; border: none; cursor: pointer; width: 100%; margin-bottom: 20px; }
+        
+        #lista { flex: 1; overflow-y: auto; margin-bottom: 10px; }
+        .item { padding: 10px; background: #181818; margin-bottom: 5px; border-radius: 5px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+        .item:hover { background: #282828; }
+
+        /* Carpetas */
+        .folder-btn { background: #1a1a1a; color: #aaa; border: none; padding: 10px; width: 100%; text-align: left; cursor: pointer; margin-bottom: 5px; border-radius: 5px; }
+        .folder-btn.active { background: #333; color: white; border-left: 4px solid var(--green); }
+
+        /* Principal */
+        #main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        #snoopy-img { width: 320px; height: 320px; border-radius: 15px; object-fit: cover; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        
+        .controls { width: 80%; text-align: center; margin-top: 20px; }
+        .btn-big { background: none; border: none; color: white; font-size: 40px; cursor: pointer; margin: 0 15px; }
+        
+        /* Volumen Slider */
+        .vol-box { margin-top: 15px; display: flex; align-items: center; justify-content: center; gap: 10px; }
+        input[type="range"] { accent-color: var(--green); width: 150px; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+<div id="side">
+    <h3 style="color:var(--green)">SNOOPY PLAYER</h3>
+    <button class="up-btn" onclick="document.getElementById('file-in').click()">+ AGREGAR MÚSICA</button>
+    <input type="file" id="file-in" accept="audio/*" multiple style="display:none" onchange="subir(this.files)">
+    
+    <div id="lista"></div>
+
+    <div id="seccion-carpetas">
+        <button class="folder-btn" id="btn-general" onclick="seleccionarFolder('General')">🌐 Música General</button>
+        <div id="lista-carpetas"></div>
+        <div style="display:flex; gap:5px; margin-top:10px;">
+            <input type="text" id="n-folder" placeholder="Nuevo Artista..." style="flex:1; padding:5px; border-radius:3px; border:none; background:#222; color:white;">
+            <button onclick="addFolder()" style="background:var(--green); border:none; padding:5px 10px; border-radius:3px; cursor:pointer;">+</button>
+        </div>
+    </div>
+</div>
+
+<div id="main">
+    <h2 id="titulo">Snoopy Music</h2>
+    <img src="snoopy.png.jpeg" id="snoopy-img">
+    
+    <div class="controls">
+        <p id="track-name">Selecciona una canción</p>
+        <div>
+            <button class="btn-big" onclick="skip(-1)">⏮</button>
+            <button class="btn-big" id="btn-play" onclick="togglePlay()">▶</button>
+            <button class="btn-big" onclick="skip(1)">⏭</button>
+        </div>
+
+        <div class="vol-box">
+            <span>🔈</span>
+            <input type="range" min="0" max="1" step="0.01" value="0.5" oninput="cambiarVolumen(this.value)">
+            <span>🔊</span>
+        </div>
+    </div>
+</div>
+
+<audio id="repro"></audio>
+
+<script>
+    const repro = document.getElementById('repro'),
+          listaUI = document.getElementById('lista'),
+          btnPlay = document.getElementById('btn-play'),
+          trackName = document.getElementById('track-name');
+    
+    let db, songs = [], cur = 0, folderActual = 'General';
+
+    // 1. ABRIR BASE DE DATOS (Asegúrate de que el nombre sea el mismo)
+    const req = indexedDB.open("SnoppyV4", 1);
+    
+    req.onsuccess = e => {
+        db = e.target.result;
+        renderFolders();
+        show();
+    };
+
+    req.onupgradeneeded = e => {
+        db = e.target.result;
+        if (!db.objectStoreNames.contains("m")) {
+            db.createObjectStore("m", { keyPath: "id", autoIncrement: true });
+        }
+    };
+
+    // 2. FUNCIONES DE MÚSICA
+    function subir(files) {
+        if(!db) { alert("Base de datos no lista"); return; }
+        
+        Array.from(files).forEach(f => {
+            const r = new FileReader();
+            r.onload = e => {
+                const tx = db.transaction("m", "readwrite");
+                const store = tx.objectStore("m");
+                store.add({ 
+                    n: f.name, 
+                    d: e.target.result, 
+                    carpeta: folderActual 
+                });
+                tx.oncomplete = () => show();
+            };
+            r.readAsArrayBuffer(f);
+        });
+    }
+
+    function show() {
+        if(!db) return;
+        const tx = db.transaction("m", "readonly");
+        tx.objectStore("m").getAll().onsuccess = e => {
+            const todos = e.target.result;
+            songs = todos.filter(s => s.carpeta === folderActual);
+            
+            listaUI.innerHTML = songs.map((s, i) => `
+                <div class="item" onclick="play(${i})">
+                    <span>${s.n.substring(0, 30)}</span>
+                    <button onclick="del(${s.id}, event)" style="background:none; border:none; color:red; cursor:pointer">✕</button>
+                </div>
+            `).join('');
+        };
+    }
+
+    function play(i) {
+        if(i < 0 || i >= songs.length) return;
+        cur = i;
+        const s = songs[i];
+        const blob = new Blob([s.d], { type: "audio/mpeg" });
+        repro.src = URL.createObjectURL(blob);
+        repro.play();
+        btnPlay.innerText = "⏸";
+        trackName.innerText = s.n;
+    }
+
+    function togglePlay() {
+        if(!repro.src) return;
+        if (repro.paused) { repro.play(); btnPlay.innerText = "⏸"; }
+        else { repro.pause(); btnPlay.innerText = "▶"; }
+    }
+
+    function skip(dir) {
+        play(cur + dir);
+    }
+
+    function cambiarVolumen(v) {
+        repro.volume = v;
+    }
+
+    function del(id, e) {
+        e.stopPropagation();
+        const tx = db.transaction("m", "readwrite");
+        tx.objectStore("m").delete(id);
+        tx.oncomplete = () => show();
+    }
+
+    // 3. CARPETAS
+    function addFolder() {
+        const input = document.getElementById('n-folder');
+        const nombre = input.value.trim();
+        if(!nombre) return;
+        
+        let folders = JSON.parse(localStorage.getItem('snoppy_folders') || '[]');
+        folders.push({ nombre: nombre });
+        localStorage.setItem('snoppy_folders', JSON.stringify(folders));
+        input.value = "";
+        renderFolders();
+    }
+
+    function renderFolders() {
+        const cont = document.getElementById('lista-carpetas');
+        const folders = JSON.parse(localStorage.getItem('snoppy_folders') || '[]');
+        
+        // Botón general activo o no
+        document.getElementById('btn-general').className = (folderActual === 'General') ? 'folder-btn active' : 'folder-btn';
+
+        cont.innerHTML = folders.map(f => `
+            <button class="folder-btn ${folderActual === f.nombre ? 'active' : ''}" 
+                    onclick="seleccionarFolder('${f.nombre}')">📁 ${f.nombre}</button>
+        `).join('');
+    }
+
+    function seleccionarFolder(nombre) {
+        folderActual = nombre;
+        renderFolders();
+        show();
+    }
+</script>
+</body>
+</html>
